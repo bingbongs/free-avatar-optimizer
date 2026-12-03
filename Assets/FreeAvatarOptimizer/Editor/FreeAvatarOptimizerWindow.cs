@@ -129,8 +129,8 @@ namespace AvatarAtlas
         {
             EditorGUILayout.LabelField("Clone settings", EditorStyles.boldLabel);
             EditorGUI.BeginChangeCheck();
-            masterAtlas = EditorGUILayout.ToggleLeft(new GUIContent("Require one mesh and one master material",
-                "Include all mesh renderers. Mixed materials use one unlit atlas."), masterAtlas);
+            masterAtlas = EditorGUILayout.ToggleLeft(new GUIContent("Prefer one mesh and one material",
+                "Mixed materials may use an unlit atlas. Parts with incompatible animation stay separate."), masterAtlas);
             if (EditorGUI.EndChangeCheck())
                 Refresh();
             resolution = EditorGUILayout.IntPopup(new GUIContent("Maximum atlas size"), resolution, SizeLabels, Sizes);
@@ -196,7 +196,7 @@ namespace AvatarAtlas
                     }
                     string reason = entry.AtlasBlocker ?? entry.MergeBlocker;
                     if (!string.IsNullOrEmpty(reason) && !excluded.Contains(entry.Renderer))
-                        EditorGUILayout.LabelField(reason, EditorStyles.wordWrappedMiniLabel);
+                        EditorGUILayout.LabelField("Kept separate · " + reason, EditorStyles.wordWrappedMiniLabel);
                 }
             }
         }
