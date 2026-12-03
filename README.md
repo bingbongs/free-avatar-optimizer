@@ -9,9 +9,13 @@ A Unity editor tool that makes an optimized avatar clone. It combines meshes and
 1. Import the `.unitypackage` in Unity through **Assets → Import Package → Custom Package**. For a clean upgrade from v1.0.1, remove the previous `Assets/FreeAvatarOptimizer` tool folder before importing.
 2. Open **Tools → FREE AVATAR OPTIMIZER** and drop the avatar root into the window.
 3. Leave **Require one mesh and one master material** checked to combine all eligible parts. Turn it off to choose individual meshes and optimize compatible groups.
-4. Click **Optimize selected**. Find the prefab and atlases in **Assets/Free Avatar Optimizer Output**. **Add clone to scene** is checked by default. The Scene view can hide the overlapping original without changing GameObject activation.
+4. Click **Optimize**. Find the prefab and atlases in **Assets/Free Avatar Optimizer Output**. **Add clone to scene** is checked by default. The Scene view can hide the overlapping original without changing GameObject activation.
 
-![The optimizer window with the master atlas and scene clone controls](docs/screenshots/optimizer-window.png)
+![The optimizer window with the master atlas and scene clone controls](docs/screenshots/optimizer-settings.png)
+
+The synthetic demo combined 33 renderers and five materials into one skinned renderer with one material slot.
+
+![The optimizer showing the one-renderer, one-material demo result](docs/screenshots/optimizer-window.png)
 
 ## What the master atlas supports
 
