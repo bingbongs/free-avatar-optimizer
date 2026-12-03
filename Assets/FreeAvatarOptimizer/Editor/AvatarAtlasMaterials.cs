@@ -296,6 +296,83 @@ namespace AvatarAtlas
             }
         }
 
+        internal static bool TryBuildBaseColor(IReadOnlyList<Candidate> candidates, int maxSize, int padding,
+            out Atlas result, out string reason)
+        {
+            result = null;
+            if (maxSize < 16 || maxSize > 8192 || !Mathf.IsPowerOfTwo(maxSize) || padding < 1 || padding >= maxSize / 2)
+                return Decline("The atlas size or padding is invalid.", out reason);
+
+            TextureSlot[] maps = candidates.Select(candidate => candidate.Maps["_MainTex"]).ToArray();
+            var sizes = maps.Select(map => new Vector2Int(map.Texture.width, map.Texture.height)).ToArray();
+            if (!TryFit(sizes, maxSize, padding, out RectInt[] tiles, out Vector2Int size, out bool reduced))
+                return Decline("The base color tiles do not fit at this atlas size and padding.", out reason);
+
+            bool[] blended = candidates.Select(candidate => AvatarAtlasBuilder.IsTransparent(candidate.Material)).ToArray();
+            bool[] cutouts = candidates.Select(candidate =>
+                candidate.Material.GetTag("RenderType", false, "") == "TransparentCutout" ||
+                candidate.Material.IsKeywordEnabled("_ALPHATEST_ON")).ToArray();
+            bool useCutout = cutouts.Any(value => value);
+            bool useBlend = blended.Any(value => value);
+            Shader shader = Shader.Find(useBlend ? "Free Avatar Optimizer/Master Atlas" :
+                useCutout ? "Unlit/Transparent Cutout" : "Unlit/Texture");
+            if (!shader)
+                return Decline("The master atlas shader is unavailable.", out reason);
+
+            Texture2D texture = null;
+            Material material = null;
+            try
+            {
+                var pixels = new Color32[size.x * size.y];
+                var rects = new Rect[candidates.Count];
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    Material source = candidates[i].Material;
+                    TextureSlot map = maps[i];
+                    Color tint = source.HasProperty("_Color") ? source.GetColor("_Color") : Color.white;
+                    float cutoff = !AvatarAtlasBuilder.IsTransparent(source) && source.HasProperty("_Cutoff")
+                        ? source.GetFloat("_Cutoff") : 0.5f;
+                    Color32[] input = ReadTexture(map.Texture, map.Srgb);
+                    for (int p = 0; p < input.Length; p++)
+                    {
+                        Color color = input[p];
+                        if (map.Srgb) color = color.linear;
+                        color = (color * tint).gamma;
+                        if (!blended[i])
+                            color.a = !cutouts[i] || color.a >= cutoff ? 1f : 0f;
+                        input[p] = color;
+                    }
+                    RectInt tile = tiles[i];
+                    FillTile(pixels, size.x, tile, padding, map.Texture, input, true);
+                    rects[i] = new Rect((float)tile.x / size.x, (float)tile.y / size.y,
+                        (float)tile.width / size.x, (float)tile.height / size.y);
+                }
+
+                // Keep every mip footprint inside the padded tiles.
+                int mipCount = 1 + Mathf.FloorToInt(Mathf.Log(padding, 2f));
+                texture = new Texture2D(size.x, size.y, TextureFormat.RGBA32, mipCount, false)
+                {
+                    name = "Master Base Color Atlas",
+                    wrapMode = TextureWrapMode.Clamp,
+                    filterMode = FilterMode.Trilinear
+                };
+                texture.SetPixels32(pixels);
+                texture.Apply(mipCount > 1, false);
+                material = new Material(shader) { mainTexture = texture };
+                if (useCutout && !useBlend) material.SetFloat("_Cutoff", 0.5f);
+                result = new Atlas(material, new[] { texture }, rects, reduced,
+                    new[] { "Baked an unlit base color atlas. Source lighting and shader effects are omitted." });
+                reason = null;
+                return true;
+            }
+            catch (Exception exception)
+            {
+                if (material) Object.DestroyImmediate(material);
+                if (texture) Object.DestroyImmediate(texture);
+                return Decline("The base color atlas could not be created. " + exception.Message, out reason);
+            }
+        }
+
         private static bool IsEnabled(Material material, string property)
         {
             if (!material.HasProperty(property)) return false;

@@ -16,7 +16,11 @@ namespace AvatarAtlas
         [SerializeField] private GameObject source;
         [SerializeField] private List<Renderer> excluded = new List<Renderer>();
         [SerializeField] private bool addToScene = true;
+        [SerializeField] private bool isolateSceneClone = true;
+        [SerializeField] private GameObject previousPreviewSource;
+        [SerializeField] private GameObject previousPreviewClone;
         [SerializeField] private bool keepUploadId;
+        [SerializeField] private bool masterAtlas = true;
         [SerializeField] private int resolution = 4096;
         [SerializeField] private int padding = 16;
 
@@ -40,13 +44,8 @@ namespace AvatarAtlas
 
         private void OnEnable()
         {
-            if (!source)
-                return;
-            GameObject root = FindAvatarRoot(source);
-            if (root == source)
+            if (source)
                 Refresh();
-            else
-                SetSource(root);
         }
 
         private void OnGUI()
@@ -87,7 +86,7 @@ namespace AvatarAtlas
             var title = new GUIStyle(EditorStyles.boldLabel) { fontSize = 20 };
             GUI.Label(new Rect(header.x + 15f, header.y + 8f, header.width - 30f, 28f), AvatarAtlasBuilder.Title, title);
             GUI.Label(new Rect(header.x + 15f, header.y + 38f, header.width - 30f, 18f),
-                "Combine selected meshes and atlas textures with the avatar’s shaders.", EditorStyles.miniLabel);
+                "Combine meshes and generate atlas textures for an optimized clone.", EditorStyles.miniLabel);
         }
 
         private void DrawSource()
@@ -129,6 +128,11 @@ namespace AvatarAtlas
         private void DrawOptions()
         {
             EditorGUILayout.LabelField("Clone settings", EditorStyles.boldLabel);
+            EditorGUI.BeginChangeCheck();
+            masterAtlas = EditorGUILayout.ToggleLeft(new GUIContent("Require one mesh and one master material",
+                "Include all mesh renderers. Mixed materials use one unlit atlas."), masterAtlas);
+            if (EditorGUI.EndChangeCheck())
+                Refresh();
             resolution = EditorGUILayout.IntPopup(new GUIContent("Maximum atlas size"), resolution, SizeLabels, Sizes);
             padding = EditorGUILayout.IntSlider(new GUIContent("Texture padding", "Pixels between atlas tiles."), padding, 4, 32);
             using (new EditorGUI.DisabledScope(scan.ExternalReference != null))
@@ -139,6 +143,9 @@ namespace AvatarAtlas
             }
             if (scan.ExternalReference != null)
                 EditorGUILayout.HelpBox("The clone will stay in this scene to preserve the " + scan.ExternalReference + ".", MessageType.Info);
+            if (addToScene || scan.ExternalReference != null)
+                isolateSceneClone = EditorGUILayout.ToggleLeft(new GUIContent("Hide overlapping source in Scene view",
+                    "Uses the Hierarchy eye controls to preview the clone. GameObject activation is preserved."), isolateSceneClone);
             if (sourceHasUploadId)
                 keepUploadId = EditorGUILayout.ToggleLeft("Reuse the source VRChat upload ID", keepUploadId);
         }
@@ -187,8 +194,9 @@ namespace AvatarAtlas
                         string count = entry.Materials.Length + (entry.Materials.Length == 1 ? " slot" : " slots");
                         EditorGUILayout.LabelField(count, EditorStyles.miniLabel, GUILayout.Width(58f));
                     }
-                    if (!string.IsNullOrEmpty(entry.AtlasBlocker) && !excluded.Contains(entry.Renderer))
-                        EditorGUILayout.LabelField(entry.AtlasBlocker, EditorStyles.wordWrappedMiniLabel);
+                    string reason = entry.AtlasBlocker ?? entry.MergeBlocker;
+                    if (!string.IsNullOrEmpty(reason) && !excluded.Contains(entry.Renderer))
+                        EditorGUILayout.LabelField(reason, EditorStyles.wordWrappedMiniLabel);
                 }
             }
         }
@@ -200,8 +208,6 @@ namespace AvatarAtlas
                 EditorGUILayout.LabelField("Optimized clone created", EditorStyles.boldLabel);
                 EditorGUILayout.LabelField($"Renderers {result.RenderersBefore} → {result.RenderersAfter}     Materials {result.MaterialsBefore} → {result.MaterialsAfter}");
                 EditorGUILayout.LabelField($"Slots {result.SlotsBefore} → {result.SlotsAfter} · {result.Atlases} atlases · {result.AtlasedSlots} remapped slots", EditorStyles.wordWrappedMiniLabel);
-                if (result.OutfitToggles > 0)
-                    EditorGUILayout.LabelField($"{result.OutfitToggles} outfit controls", EditorStyles.miniLabel);
                 if (result.RenderersBefore == result.RenderersAfter && result.SlotsBefore == result.SlotsAfter && result.Atlases == 0)
                     EditorGUILayout.HelpBox("These meshes had no compatible merges or texture atlas groups.", MessageType.Info);
 
@@ -246,11 +252,24 @@ namespace AvatarAtlas
         private void Build()
         {
             error = null;
+            result = null;
             try
             {
                 Renderer[] chosen = scan.Entries.Select(entry => entry.Renderer).Where(renderer => renderer && !excluded.Contains(renderer)).ToArray();
                 result = AvatarAtlasBuilder.Build(source, chosen, resolution, padding,
-                    addToScene || scan.ExternalReference != null, sourceHasUploadId && keepUploadId);
+                    addToScene || scan.ExternalReference != null, sourceHasUploadId && keepUploadId, masterAtlas);
+                if (isolateSceneClone && result.SceneClone)
+                {
+                    var visibility = SceneVisibilityManager.instance;
+                    if (source.scene == result.SceneClone.scene)
+                        visibility.Hide(source, true);
+                    if (previousPreviewSource == source && previousPreviewClone && previousPreviewClone != source &&
+                        previousPreviewClone.scene == result.SceneClone.scene)
+                        visibility.Hide(previousPreviewClone, true);
+                    visibility.Show(result.SceneClone, true);
+                    previousPreviewSource = source;
+                    previousPreviewClone = result.SceneClone;
+                }
                 showDetails = false;
                 scroll = Vector2.zero;
                 Select(result.SceneClone ? result.SceneClone : result.Prefab);
@@ -264,8 +283,6 @@ namespace AvatarAtlas
 
         private void SetSource(GameObject value)
         {
-            if (value)
-                value = FindAvatarRoot(value);
             if (source == value)
                 return;
             source = value;
@@ -284,7 +301,7 @@ namespace AvatarAtlas
                 return;
             try
             {
-                scan = AvatarAtlasBuilder.Inspect(source);
+                scan = AvatarAtlasBuilder.Inspect(source, masterAtlas);
                 sourceHasUploadId = AvatarAtlasBuilder.HasUploadId(source);
                 excluded.RemoveAll(renderer => !renderer || !scan.Entries.Any(entry => entry.Renderer == renderer));
             }

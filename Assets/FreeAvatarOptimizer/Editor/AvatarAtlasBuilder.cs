@@ -48,7 +48,6 @@ namespace AvatarAtlas
             internal int Atlases;
             internal int AtlasedSlots;
             internal int RebuiltMeshes;
-            internal int OutfitToggles;
             internal readonly List<string> Details = new List<string>();
         }
 
@@ -66,29 +65,9 @@ namespace AvatarAtlas
             internal Entry Entry;
             internal Renderer Renderer;
             internal Slot[] Slots;
-            internal int OutfitId;
         }
 
-        private sealed class OutfitMerge
-        {
-            internal AvatarAtlasOutfitAnimation.Analysis Animation;
-            internal Renderer Anchor;
-            internal readonly List<AvatarAtlasOutfitControls.Outfit> Controls = new List<AvatarAtlasOutfitControls.Outfit>();
-            internal readonly List<AvatarAtlasOutfitAnimation.VisibilityRemap> Remaps = new List<AvatarAtlasOutfitAnimation.VisibilityRemap>();
-        }
-
-        private sealed class OutfitPart
-        {
-            internal Work Work;
-            internal string Key;
-            internal string Label;
-            internal string ObjectPath;
-            internal bool InitiallyVisible;
-            internal bool FxDriven;
-            internal bool MultipleGates;
-        }
-
-        internal static Scan Inspect(GameObject source)
+        internal static Scan Inspect(GameObject source, bool masterAtlas = true)
         {
             var protection = new AvatarAtlasProtection(source);
             return new Scan
@@ -106,22 +85,25 @@ namespace AvatarAtlas
                         Mesh = mesh,
                         Materials = materials,
                         AtlasBlocker = atlasBlocker,
-                        MergeBlocker = atlasBlocker ?? protection.MergeBlocker(renderer) ?? FindMergeBlocker(renderer, materials, source.transform)
+                        MergeBlocker = atlasBlocker ?? protection.MergeBlocker(renderer) ??
+                            FindMergeBlocker(renderer, materials, source.transform, masterAtlas)
                     };
                 }).ToArray()
             };
         }
 
         internal static Result Build(GameObject source, IReadOnlyCollection<Renderer> selected, int maxSize, int padding,
-            bool placeInScene = true, bool keepUploadId = false)
+            bool placeInScene = true, bool keepUploadId = false, bool masterAtlas = true)
         {
             if (!source || EditorApplication.isPlayingOrWillChangePlaymode)
                 throw new InvalidOperationException("Choose an avatar root in Edit Mode.");
 
-            Scan scan = Inspect(source);
+            Scan scan = Inspect(source, masterAtlas);
             var selection = selected == null ? null : new HashSet<Renderer>(selected);
             if (!scan.Entries.Any(entry => selection == null || selection.Contains(entry.Renderer)))
                 throw new InvalidOperationException("Select at least one mesh renderer.");
+            if (masterAtlas && selection != null && scan.Entries.Any(entry => !selection.Contains(entry.Renderer)))
+                throw new InvalidOperationException("Include all avatar mesh renderers to build one master mesh.");
 
             bool sceneSource = !EditorUtility.IsPersistent(source) && source.scene.IsValid() && !EditorSceneManager.IsPreviewScene(source.scene);
             bool writePrefab = scan.ExternalReference == null;
@@ -165,16 +147,17 @@ namespace AvatarAtlas
                 }
 
                 if (PrefabUtility.IsOutermostPrefabInstanceRoot(clone))
-                    PrefabUtility.UnpackPrefabInstance(clone, PrefabUnpackMode.OutermostRoot, InteractionMode.AutomatedAction);
+                    PrefabUtility.UnpackPrefabInstance(clone, masterAtlas ? PrefabUnpackMode.Completely : PrefabUnpackMode.OutermostRoot,
+                        InteractionMode.AutomatedAction);
                 if (!keepUploadId)
                     ClearUploadId(clone);
 
                 Renderer[] renderers = MeshRenderers(clone).ToArray();
+                GameObject[] rendererObjects = renderers.Select(renderer => renderer.gameObject).Distinct().ToArray();
                 if (renderers.Length != scan.Entries.Length)
                     throw new InvalidOperationException("The renderer hierarchy changed during duplication.");
 
                 var work = new List<Work>();
-                bool canMergeSelection = true;
                 for (int i = 0; i < scan.Entries.Length; i++)
                 {
                     Entry entry = scan.Entries[i];
@@ -186,7 +169,8 @@ namespace AvatarAtlas
                         continue;
                     if (entry.AtlasBlocker != null)
                     {
-                        canMergeSelection = false;
+                        if (masterAtlas)
+                            throw new InvalidOperationException(entry.Label + " · " + entry.AtlasBlocker);
                         result.Details.Add(entry.Label + " · " + entry.AtlasBlocker);
                         continue;
                     }
@@ -194,27 +178,30 @@ namespace AvatarAtlas
                     work.Add(new Work { Entry = entry, Renderer = renderer, Slots = PrepareSlots(entry) });
                 }
 
-                OutfitMerge oneMesh = null;
-                EditorUtility.DisplayProgressBar(Title, "Packing atlas textures", 0.32f);
-                if (canMergeSelection && work.Count > 0 && (work.Count > 1 || work[0].Slots.Length > 1) &&
-                    work.SelectMany(item => item.Entry.Materials).Any(HasSourceAtlasShader))
-                    oneMesh = TryOneMesh(source, clone, work, maxSize, padding, result, atlases, generated);
-
-                if (oneMesh == null)
+                EditorUtility.DisplayProgressBar(Title, "Packing compatible textures", 0.32f);
+                if (masterAtlas)
+                    BuildMasterAtlas(work, maxSize, padding, result, atlases, generated);
+                else
                 {
                     PackAtlases(work, maxSize, padding, atlases, generated);
                     EditorUtility.DisplayProgressBar(Title, "Combining compatible meshes", 0.65f);
                     RebuildGroups(work, result, generated);
-                    foreach (Work item in work)
-                    {
-                        if (item.Entry.MergeBlocker != null)
-                            result.Details.Add(item.Entry.Label + " · Separate renderer · " + item.Entry.MergeBlocker);
-                        foreach (string reason in item.Slots.Where(slot => !slot.Atlased && slot.Reason != null).Select(slot => slot.Reason).Distinct())
-                            result.Details.Add(item.Entry.Label + " · " + reason);
-                    }
+                }
+                foreach (Work item in work)
+                {
+                    if (item.Entry.MergeBlocker != null)
+                        result.Details.Add(item.Entry.Label + " · Separate renderer · " + item.Entry.MergeBlocker);
+                    foreach (string reason in item.Slots.Where(slot => !slot.Atlased && slot.Reason != null).Select(slot => slot.Reason).Distinct())
+                        result.Details.Add(item.Entry.Label + " · " + reason);
                 }
 
                 Renderer[] finalRenderers = MeshRenderers(clone).ToArray();
+                int removedObjects = RemoveEmptyRendererObjects(clone, rendererObjects);
+                if (removedObjects > 0)
+                    result.Details.Add("Removed " + removedObjects + " empty renderer objects.");
+                if (masterAtlas && (finalRenderers.Length != 1 || GetMesh(finalRenderers[0]).subMeshCount != 1 ||
+                    finalRenderers[0].sharedMaterials.Length != 1 || finalRenderers[0].sharedMaterial != atlases[0].Material))
+                    throw new InvalidOperationException("The clone did not end up with one mesh and the master atlas material.");
                 var usedMaterials = new HashSet<Material>(finalRenderers.SelectMany(renderer => renderer.sharedMaterials));
                 result.RenderersAfter = finalRenderers.Length;
                 result.SlotsAfter = finalRenderers.Sum(renderer => renderer.sharedMaterials.Length);
@@ -229,7 +216,13 @@ namespace AvatarAtlas
                         continue;
 
                     foreach (Texture2D texture in atlas.Textures)
-                        SaveAsset(texture, folder, ".asset");
+                    {
+                        Texture2D imported = SaveAtlasPng(texture, folder);
+                        foreach (Material material in retained)
+                            foreach (string property in material.GetTexturePropertyNames())
+                                if (material.GetTexture(property) == texture)
+                                    material.SetTexture(property, imported);
+                    }
                     foreach (Material material in retained)
                         SaveAsset(material, folder, ".mat");
                     result.Atlases++;
@@ -239,15 +232,6 @@ namespace AvatarAtlas
                 }
                 foreach (Mesh mesh in generated.OfType<Mesh>())
                     SaveAsset(mesh, folder, ".asset");
-
-                if (oneMesh != null)
-                {
-                    int rewritten = oneMesh.Animation.Apply(clone, folder, oneMesh.Remaps);
-                    if (rewritten > 0)
-                        result.Details.Add($"Redirected {rewritten} FX visibility curves to the merged mesh");
-                    if (oneMesh.Controls.Count > 0)
-                        AvatarAtlasOutfitControls.Create(clone, oneMesh.Anchor, oneMesh.Controls, folder);
-                }
 
                 if (writePrefab)
                 {
@@ -308,183 +292,6 @@ namespace AvatarAtlas
             }
         }
 
-        private static bool HasSourceAtlasShader(Material material)
-        {
-            if (!material || !material.shader)
-                return false;
-            string shader = material.shader.name;
-            return shader.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                shader.IndexOf("poiyomi", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        private static OutfitMerge TryOneMesh(GameObject source, GameObject clone, List<Work> work, int maxSize, int padding,
-            Result result, List<AvatarAtlasMaterials.Atlas> atlases, List<Object> generated)
-        {
-            OutfitMerge Decline(string reason)
-            {
-                result.Details.Add("Single-slot merge · " + reason);
-                return null;
-            }
-
-            var animation = AvatarAtlasOutfitAnimation.Analyze(source);
-            var protection = new AvatarAtlasProtection(source, combineOutfits: true, outfitAnimation: animation);
-            var parts = new List<OutfitPart>();
-            foreach (Work item in work)
-            {
-                Renderer renderer = item.Entry.Renderer;
-                string blocker = protection.MergeBlocker(renderer) ?? FindMergeBlocker(renderer, item.Entry.Materials,
-                    source.transform, allowTransparency: true);
-                if (blocker != null)
-                    return Decline(item.Entry.Label + " · " + blocker);
-
-                OutfitPart part = GetOutfitPart(item, source.transform, animation);
-                if (part.MultipleGates)
-                    return Decline(item.Entry.Label + " has multiple separate visibility gates.");
-                if (part.FxDriven && part.Key == null)
-                    return Decline(item.Entry.Label + " has more than one visibility driver or an unsupported FX binding.");
-                if (part.Key != null)
-                    parts.Add(part);
-            }
-
-            for (int i = 0; i < work.Count; i++)
-                for (int j = 0; j < i; j++)
-                    if (!CanCombine(work[i], work[j], singleMaterial: true))
-                        return Decline(work[i].Entry.Label + " and " + work[j].Entry.Label + " require separate renderer settings, skin roots, or blend shape names.");
-
-            var outfits = parts.GroupBy(part => part.Key).ToArray();
-            if (outfits.Length > AvatarAtlasMesh.MaxOutfitIds)
-                return Decline("The source shader supports up to " + AvatarAtlasMesh.MaxOutfitIds + " separate outfit groups.");
-            if (outfits.Any(group => group.Any(part => part.InitiallyVisible != group.First().InitiallyVisible)))
-                return Decline("An outfit group has conflicting starting states.");
-            int outfitUvChannel = outfits.Length == 0 ? -1 : AvatarAtlasMesh.FindOutfitUvChannel(work.Select(item => item.Entry.Mesh));
-            if (outfits.Length > 0 && outfitUvChannel < 0)
-                return Decline("Outfit visibility needs an available UV1, UV2, or UV3 channel.");
-            if (parts.Any(part => !part.FxDriven) && !AvatarAtlasOutfitControls.CanCreate(clone))
-                return Decline("A VRChat Avatar Descriptor is required to keep the initially hidden outfits toggleable.");
-
-            var uvRegions = new Dictionary<Material, Rect>();
-            foreach (Work item in work)
-            {
-                Rect?[] bounds = AvatarAtlasMesh.FindUvBounds(item.Entry.Mesh);
-                for (int i = 0; i < bounds.Length; i++)
-                {
-                    Material material = item.Entry.Materials[i];
-                    if (!material || !bounds[i].HasValue)
-                        return Decline("A selected submesh has an unassigned material or invalid UVs.");
-                    Rect tile = bounds[i].Value;
-                    if (uvRegions.TryGetValue(material, out Rect existing))
-                        tile = Rect.MinMaxRect(Mathf.Min(existing.xMin, tile.xMin), Mathf.Min(existing.yMin, tile.yMin),
-                            Mathf.Max(existing.xMax, tile.xMax), Mathf.Max(existing.yMax, tile.yMax));
-                    uvRegions[material] = tile;
-                }
-            }
-            Material[] sources = uvRegions.Keys.ToArray();
-            Rect[] sourceBounds = sources.Select(material => uvRegions[material]).ToArray();
-            if (!AvatarAtlasSourceMaterial.TryBuild(sources, sourceBounds, maxSize, padding, out var atlas, out string reason))
-                return Decline(reason);
-            Material atlasMaterial = atlas.Materials[0];
-            if (outfitUvChannel >= 0 && !AvatarAtlasSourceMaterial.TryConfigureOutfits(atlasMaterial, outfitUvChannel, out reason))
-            {
-                foreach (Material material in atlas.Materials.Distinct())
-                    Object.DestroyImmediate(material);
-                foreach (Texture2D texture in atlas.Textures)
-                    Object.DestroyImmediate(texture);
-                return Decline(reason);
-            }
-
-            atlases.Add(atlas);
-            generated.AddRange(atlas.Materials.Distinct());
-            generated.AddRange(atlas.Textures);
-            var atlasRegions = new Dictionary<Material, Rect>();
-            for (int i = 0; i < sources.Length; i++)
-            {
-                Rect tile = sourceBounds[i];
-                Rect rect = atlas.Rects[i];
-                var scale = new Vector2(rect.width / tile.width, rect.height / tile.height);
-                atlasRegions.Add(sources[i], new Rect(rect.position - Vector2.Scale(tile.position, scale), scale));
-            }
-            foreach (Slot slot in work.SelectMany(item => item.Slots))
-            {
-                slot.Region = atlasRegions[slot.Material];
-                slot.Material = atlasMaterial;
-                slot.Atlased = true;
-            }
-
-            Renderer template = work.Select(item => item.Renderer).OfType<SkinnedMeshRenderer>().FirstOrDefault();
-            if (!template)
-                template = work[0].Renderer;
-            var target = new GameObject(GameObjectUtility.GetUniqueNameForSibling(clone.transform, "Atlas Mesh"));
-            target.transform.SetParent(clone.transform, false);
-            target.layer = template.gameObject.layer;
-            GameObjectUtility.SetStaticEditorFlags(target, GameObjectUtility.GetStaticEditorFlags(template.gameObject));
-            if (template is MeshRenderer)
-                target.AddComponent<MeshFilter>();
-            var anchor = (Renderer)target.AddComponent(template.GetType());
-            EditorUtility.CopySerialized(template, anchor);
-            anchor.enabled = true;
-            anchor.forceRenderingOff = false;
-
-            var output = new OutfitMerge { Animation = animation, Anchor = anchor };
-            string destination = AnimationUtility.CalculateTransformPath(target.transform, clone.transform);
-            for (int i = 0; i < outfits.Length; i++)
-            {
-                int id = i + 1;
-                string property = AvatarAtlasMesh.OutfitDiscardProperty(id);
-                OutfitPart first = outfits[i].First();
-                atlasMaterial.SetFloat(property, first.InitiallyVisible ? 0f : 1f);
-                foreach (OutfitPart part in outfits[i])
-                {
-                    part.Work.OutfitId = id;
-                    if (part.FxDriven)
-                        output.Remaps.Add(new AvatarAtlasOutfitAnimation.VisibilityRemap(part.Work.Entry.Path, destination, property, 0f, 1f));
-                }
-                if (!first.FxDriven)
-                    output.Controls.Add(new AvatarAtlasOutfitControls.Outfit(first.Label, id, first.InitiallyVisible, property, 0f, 1f, first.ObjectPath));
-            }
-
-            result.OutfitToggles = outfits.Length;
-            EditorUtility.DisplayProgressBar(Title, "Combining selected meshes into one renderer", 0.65f);
-            var geometryOrder = work.OrderBy(item => item.Entry.Materials.Any(IsTransparent)).ToArray();
-            Rebuild(geometryOrder, result, generated, anchor, outfitUvChannel);
-            result.Details.Add("Single-slot merge · " + atlasMaterial.shader.name);
-            return output;
-        }
-
-        private static OutfitPart GetOutfitPart(Work item, Transform root, AvatarAtlasOutfitAnimation.Analysis animation)
-        {
-            Renderer renderer = item.Entry.Renderer;
-            Transform hidden = null;
-            bool rendererEnabled = renderer.enabled && !renderer.forceRenderingOff;
-            int visibilityGates = rendererEnabled ? 0 : 1;
-            for (Transform node = renderer.transform; node && node != root; node = node.parent)
-                if (!node.gameObject.activeSelf)
-                {
-                    hidden = node;
-                    visibilityGates++;
-                }
-
-            var part = new OutfitPart
-            {
-                Work = item,
-                InitiallyVisible = rendererEnabled && !hidden,
-                Label = ObjectNames.NicifyVariableName((hidden ? hidden.name : renderer.name).TrimStart('.', '_')),
-                FxDriven = animation.HasVisibilityBinding(renderer),
-                MultipleGates = visibilityGates > 1
-            };
-            if (part.FxDriven)
-            {
-                string driver = animation.VisibilityDriverPath(renderer);
-                if (driver != null)
-                    part.Key = "FX " + driver;
-            }
-            else if (!part.InitiallyVisible)
-            {
-                part.ObjectPath = rendererEnabled && hidden ? AnimationUtility.CalculateTransformPath(hidden, root) : null;
-                part.Key = part.ObjectPath == null ? "Renderer " + item.Entry.Path : "Object " + part.ObjectPath;
-            }
-            return part;
-        }
-
         private static Slot[] PrepareSlots(Entry entry)
         {
             bool[] unitUvs = AvatarAtlasMesh.FindUnitUvSlots(entry.Mesh);
@@ -505,6 +312,51 @@ namespace AvatarAtlas
                     slot.Candidate = candidate;
             }
             return slots;
+        }
+
+        private static void BuildMasterAtlas(List<Work> work, int maxSize, int padding, Result result,
+            List<AvatarAtlasMaterials.Atlas> atlases, List<Object> generated)
+        {
+            for (int i = 0; i < work.Count; i++)
+            {
+                Work item = work[i];
+                if (item.Entry.MergeBlocker != null)
+                    throw new InvalidOperationException(item.Entry.Label + " · " + item.Entry.MergeBlocker);
+                foreach (Slot slot in item.Slots)
+                    if (slot.Candidate == null)
+                        throw new InvalidOperationException(item.Entry.Label + " · " + (slot.Reason ?? "Missing material"));
+                for (int j = 0; j < i; j++)
+                    if (!CanCombine(item, work[j], masterAtlas: true))
+                        throw new InvalidOperationException(item.Entry.Label + " and " + work[j].Entry.Label +
+                            " have incompatible renderer, rig, or blendshape settings.");
+            }
+
+            var byMaterial = work.SelectMany(item => item.Slots).GroupBy(slot => slot.Material).ToArray();
+            var candidates = byMaterial.Select(group => group.First().Candidate).ToArray();
+            bool compatible = candidates.All(candidate => !IsTransparent(candidate.Material) &&
+                AvatarAtlasMaterials.AreCompatible(candidates[0], candidate));
+            AvatarAtlasMaterials.Atlas atlas;
+            string reason;
+            bool packed = compatible
+                ? AvatarAtlasMaterials.TryBuild(candidates, maxSize, padding, out atlas, out reason)
+                : AvatarAtlasMaterials.TryBuildBaseColor(candidates, maxSize, padding, out atlas, out reason);
+            if (!packed)
+                throw new InvalidOperationException(reason);
+
+            atlases.Add(atlas);
+            generated.AddRange(atlas.Materials.Distinct());
+            generated.AddRange(atlas.Textures);
+            atlas.Material.name = "Master Atlas Material";
+            for (int i = 0; i < byMaterial.Length; i++)
+                foreach (Slot slot in byMaterial[i])
+                {
+                    slot.Material = atlas.Material;
+                    slot.Region = atlas.Rects[i];
+                    slot.Atlased = true;
+                }
+
+            EditorUtility.DisplayProgressBar(Title, "Building the master mesh", 0.65f);
+            Rebuild(work, result, generated, masterAtlas: true);
         }
 
         private static void PackAtlases(List<Work> work, int maxSize, int padding,
@@ -598,9 +450,9 @@ namespace AvatarAtlas
         private static bool CanShareSlot(Slot slot) => slot.Material && slot.Candidate != null && !IsTransparent(slot.Material);
 
         private static void Rebuild(IReadOnlyList<Work> group, Result result, List<Object> generated,
-            Renderer destination = null, int outfitUvChannel = -1)
+            bool masterAtlas = false)
         {
-            Renderer anchor = destination ? destination : group.Select(item => item.Renderer).OfType<SkinnedMeshRenderer>().FirstOrDefault();
+            Renderer anchor = group.Select(item => item.Renderer).OfType<SkinnedMeshRenderer>().FirstOrDefault();
             if (!anchor)
                 anchor = group[0].Renderer;
             var materials = new List<Material>();
@@ -612,7 +464,7 @@ namespace AvatarAtlas
                 for (int i = 0; i < slots.Length; i++)
                 {
                     Slot slot = item.Slots[i];
-                    bool share = destination || CanShareSlot(slot);
+                    bool share = masterAtlas || CanShareSlot(slot);
                     if (!share || !sharedSlots.TryGetValue(slot.Material, out int index))
                     {
                         index = materials.Count;
@@ -623,12 +475,14 @@ namespace AvatarAtlas
                     slots[i] = new AvatarAtlasMesh.Slot(index, slot.Region.size, slot.Region.position);
                 }
                 inputs.Add(new AvatarAtlasMesh.Input(item.Entry.Mesh, item.Renderer.transform,
-                    item.Renderer as SkinnedMeshRenderer, slots, item.OutfitId));
+                    item.Renderer as SkinnedMeshRenderer, slots));
             }
 
             var geometry = AvatarAtlasMesh.Build(inputs, anchor.transform, materials.Count,
-                anchor.name + " Optimized Mesh", (anchor as SkinnedMeshRenderer)?.rootBone, outfitUvChannel);
+                anchor.name + " Optimized Mesh", (anchor as SkinnedMeshRenderer)?.rootBone, masterAtlas);
             generated.Add(geometry.Mesh);
+            if (geometry.CoincidentTrianglesRemoved > 0)
+                result.Details.Add("Removed " + geometry.CoincidentTrianglesRemoved + " coincident triangles from the master mesh.");
             if (anchor is SkinnedMeshRenderer skinned)
             {
                 skinned.sharedMesh = geometry.Mesh;
@@ -681,7 +535,7 @@ namespace AvatarAtlas
             return AvatarAtlasMesh.CanRead(mesh, out string reason) ? null : reason;
         }
 
-        private static string FindMergeBlocker(Renderer renderer, Material[] materials, Transform root, bool allowTransparency = false)
+        private static string FindMergeBlocker(Renderer renderer, Material[] materials, Transform root, bool masterAtlas)
         {
             for (Transform current = renderer.transform; current; current = current.parent)
             {
@@ -690,8 +544,10 @@ namespace AvatarAtlas
                 if (current == root)
                     break;
             }
-            if (!allowTransparency && materials.Any(material => !material || IsTransparent(material)))
-                return "Uses a missing material or transparent sorting";
+            if (materials.Any(material => !material))
+                return "Uses a missing material";
+            if (!masterAtlas && materials.Any(IsTransparent))
+                return "Uses transparent sorting";
             if (renderer.isPartOfStaticBatch || HasLightmap(renderer.lightmapIndex) || HasLightmap(renderer.realtimeLightmapIndex))
                 return "Uses static batching or a lightmap";
             return null;
@@ -699,26 +555,23 @@ namespace AvatarAtlas
 
         private static bool HasLightmap(int index) => index >= 0 && index < 65534;
 
-        private static bool IsTransparent(Material material)
+        internal static bool IsTransparent(Material material)
         {
-            if (HasSourceAtlasShader(material))
-                return AvatarAtlasSourceMaterial.UsesTransparency(material);
-
             return material.renderQueue > (int)RenderQueue.GeometryLast ||
                 material.GetTag("RenderType", false, string.Empty) == "Transparent" ||
                 (material.shader && (material.shader.name.EndsWith("Transparent", StringComparison.OrdinalIgnoreCase) ||
                     material.shader.name.EndsWith("TransparentOutline", StringComparison.OrdinalIgnoreCase)));
         }
 
-        private static bool CanCombine(Work first, Work second, bool singleMaterial = false)
+        private static bool CanCombine(Work first, Work second, bool masterAtlas = false)
         {
-            if (!singleMaterial && second.Entry.MergeBlocker != null)
+            if (second.Entry.MergeBlocker != null)
                 return false;
 
             Renderer a = first.Renderer;
             Renderer b = second.Renderer;
             if (PrefabUtility.IsPartOfPrefabInstance(a) || PrefabUtility.IsPartOfPrefabInstance(b) ||
-                (!singleMaterial && a.transform.parent != b.transform.parent) ||
+                (!masterAtlas && a.transform.parent != b.transform.parent) ||
                 a.gameObject.layer != b.gameObject.layer || GameObjectUtility.GetStaticEditorFlags(a.gameObject) != GameObjectUtility.GetStaticEditorFlags(b.gameObject) ||
                 a.shadowCastingMode != b.shadowCastingMode || a.receiveShadows != b.receiveShadows ||
                 a.motionVectorGenerationMode != b.motionVectorGenerationMode || a.allowOcclusionWhenDynamic != b.allowOcclusionWhenDynamic ||
@@ -731,7 +584,7 @@ namespace AvatarAtlas
 
             Matrix4x4 matrixA = a.transform.localToWorldMatrix;
             Matrix4x4 matrixB = b.transform.localToWorldMatrix;
-            if (!singleMaterial && !matrixA.Equals(matrixB) && (first.Slots.Any(slot => slot.Candidate == null) || second.Slots.Any(slot => slot.Candidate == null) ||
+            if (!masterAtlas && !matrixA.Equals(matrixB) && (first.Slots.Any(slot => slot.Candidate == null) || second.Slots.Any(slot => slot.Candidate == null) ||
                 matrixA.GetColumn(0) != matrixB.GetColumn(0) || matrixA.GetColumn(1) != matrixB.GetColumn(1) || matrixA.GetColumn(2) != matrixB.GetColumn(2)))
                 return false;
 
@@ -762,6 +615,41 @@ namespace AvatarAtlas
             // A rigid attachment becomes weighted geometry when joining a skinned renderer.
             return a is SkinnedMeshRenderer && b is MeshRenderer && a.rayTracingMode == RayTracingMode.DynamicGeometry &&
                 (b.rayTracingMode == RayTracingMode.Static || b.rayTracingMode == RayTracingMode.DynamicTransform);
+        }
+
+        private static int RemoveEmptyRendererObjects(GameObject clone, IEnumerable<GameObject> rendererObjects)
+        {
+            var candidates = new HashSet<GameObject>(rendererObjects.Where(obj => obj != clone &&
+                obj.transform.childCount == 0 && obj.GetComponents<Component>().Length == 1 &&
+                !PrefabUtility.IsPartOfPrefabInstance(obj)));
+            if (candidates.Count == 0)
+                return 0;
+
+            foreach (Component component in clone.GetComponentsInChildren<Component>(true))
+            {
+                if (!component || component is Transform)
+                    continue;
+                using var serialized = new SerializedObject(component);
+                using var property = serialized.GetIterator();
+                var visited = new HashSet<long>();
+                bool enterChildren = true;
+                while (property.Next(enterChildren))
+                {
+                    enterChildren = property.propertyType != SerializedPropertyType.ManagedReference ||
+                        visited.Add(property.managedReferenceId);
+                    if (property.propertyType != SerializedPropertyType.ObjectReference)
+                        continue;
+                    Object reference = property.objectReferenceValue;
+                    if (reference is GameObject obj && obj)
+                        candidates.Remove(obj);
+                    else if (reference is Transform transform && transform)
+                        candidates.Remove(transform.gameObject);
+                }
+            }
+
+            foreach (GameObject obj in candidates)
+                Object.DestroyImmediate(obj);
+            return candidates.Count;
         }
 
         private static IEnumerable<Renderer> MeshRenderers(GameObject root) =>
@@ -848,6 +736,34 @@ namespace AvatarAtlas
             if (result.Length > 80)
                 result = result.Substring(0, 80).TrimEnd(' ', '.');
             return string.IsNullOrEmpty(result) ? "Optimized Avatar" : result;
+        }
+
+        private static Texture2D SaveAtlasPng(Texture2D texture, string folder)
+        {
+            string path = AssetDatabase.GenerateUniqueAssetPath(folder + "/" + SafeName(texture.name) + ".png");
+            byte[] png = texture.EncodeToPNG();
+            if (png == null || png.Length == 0)
+                throw new IOException("Unity could not encode " + texture.name + " as a PNG.");
+            File.WriteAllBytes(path, png);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            if (!(AssetImporter.GetAtPath(path) is TextureImporter importer))
+                throw new IOException("Unity could not import " + path + ".");
+
+            importer.sRGBTexture = GraphicsFormatUtility.IsSRGBFormat(texture.graphicsFormat);
+            importer.alphaSource = TextureImporterAlphaSource.FromInput;
+            importer.npotScale = TextureImporterNPOTScale.None;
+            importer.maxTextureSize = Mathf.Max(texture.width, texture.height);
+            importer.textureCompression = TextureImporterCompression.Uncompressed;
+            importer.mipmapEnabled = texture.mipmapCount > 1;
+            importer.wrapMode = texture.wrapMode;
+            importer.filterMode = texture.filterMode;
+            importer.anisoLevel = texture.anisoLevel;
+            importer.SaveAndReimport();
+
+            Texture2D imported = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+            if (!imported)
+                throw new IOException("Unity could not load " + path + ".");
+            return imported;
         }
 
         private static void SaveAsset(Object asset, string folder, string extension)

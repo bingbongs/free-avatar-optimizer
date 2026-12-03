@@ -10,8 +10,6 @@ namespace AvatarAtlas
 {
     internal static class AvatarAtlasMesh
     {
-        internal const int MaxOutfitIds = 16;
-
         internal readonly struct Slot
         {
             public readonly int OutputSubmesh;
@@ -34,15 +32,13 @@ namespace AvatarAtlas
             public readonly Transform Transform;
             public readonly SkinnedMeshRenderer Skinned;
             public readonly Slot[] Slots;
-            public readonly int OutfitId;
 
-            public Input(Mesh mesh, Transform transform, SkinnedMeshRenderer skinned, Slot[] slots, int outfitId = 0)
+            public Input(Mesh mesh, Transform transform, SkinnedMeshRenderer skinned, Slot[] slots)
             {
                 Mesh = mesh;
                 Transform = transform;
                 Skinned = skinned;
                 Slots = slots;
-                OutfitId = outfitId;
             }
         }
 
@@ -51,6 +47,7 @@ namespace AvatarAtlas
             public Mesh Mesh;
             public Transform[] Bones;
             public float[] BlendShapeWeights;
+            public int CoincidentTrianglesRemoved;
             public Bounds LocalBounds;
         }
 
@@ -73,26 +70,6 @@ namespace AvatarAtlas
             public int RigidBone = -1;
             public List<int> OriginalVertices = new List<int>();
             public List<(Vector2 Scale, Vector2 Offset)> UvTransforms = new List<(Vector2, Vector2)>();
-        }
-
-        internal static int FindOutfitUvChannel(IEnumerable<Mesh> meshes)
-        {
-            Mesh[] sources = meshes.ToArray();
-            for (var channel = 3; channel >= 1; channel--)
-            {
-                var attribute = (VertexAttribute)((int)VertexAttribute.TexCoord0 + channel);
-                if (sources.All(mesh => !mesh.HasVertexAttribute(attribute)))
-                    return channel;
-            }
-            return -1;
-        }
-
-        internal static string OutfitDiscardProperty(int outfitId)
-        {
-            if (outfitId < 1 || outfitId > MaxOutfitIds)
-                throw new ArgumentOutOfRangeException(nameof(outfitId));
-            var tile = outfitId - 1;
-            return $"_UDIMDiscardRow{tile / 4}_{tile % 4}";
         }
 
         public static bool CanRead(Mesh mesh, out string reason)
@@ -213,26 +190,12 @@ namespace AvatarAtlas
         }
 
         public static Result Build(IReadOnlyList<Input> inputs, Transform destination, int outputSubmeshCount, string name,
-            Transform destinationRootBone = null, int outfitUvChannel = -1)
+            Transform destinationRootBone = null, bool removeCoincidentTriangles = false)
         {
             if (inputs.Count == 0 || outputSubmeshCount < 1)
                 throw new ArgumentException("A mesh build needs at least one input and one output submesh.");
 
             var skinned = inputs.Any(input => input.Skinned != null);
-            if (inputs.Any(input => input.OutfitId < 0 || input.OutfitId > MaxOutfitIds))
-                throw new ArgumentOutOfRangeException(nameof(inputs), $"Outfit IDs must be between 0 and {MaxOutfitIds}.");
-            if (outfitUvChannel != -1)
-            {
-                if (outfitUvChannel < 1 || outfitUvChannel > 3)
-                    throw new ArgumentOutOfRangeException(nameof(outfitUvChannel), "Outfit tiles need UV1, UV2, or UV3.");
-                var attribute = (VertexAttribute)((int)VertexAttribute.TexCoord0 + outfitUvChannel);
-                if (inputs.Any(input => input.Mesh.HasVertexAttribute(attribute)))
-                    throw new InvalidOperationException($"An input mesh already uses UV{outfitUvChannel} for its own vertex data.");
-            }
-            else if (inputs.Any(input => input.OutfitId != 0))
-            {
-                throw new InvalidOperationException("Outfit tiles need a free UV channel before combining.");
-            }
 
             var outputIndices = Enumerable.Range(0, outputSubmeshCount).Select(_ => new List<int>()).ToArray();
             var bones = new List<Transform>();
@@ -256,8 +219,7 @@ namespace AvatarAtlas
             try
             {
                 WriteVertices(mesh, sources, vertexCount);
-                if (outfitUvChannel >= 1)
-                    WriteOutfitUvs(mesh, sources, vertexCount, outfitUvChannel);
+                int removed = removeCoincidentTriangles ? RemoveCoincidentTriangles(mesh.vertices, outputIndices[0]) : 0;
                 mesh.subMeshCount = outputSubmeshCount;
                 for (var i = 0; i < outputSubmeshCount; i++)
                     mesh.SetTriangles(outputIndices[i], i, false);
@@ -276,6 +238,7 @@ namespace AvatarAtlas
                     Mesh = mesh,
                     Bones = bones.ToArray(),
                     BlendShapeWeights = shapeWeights,
+                    CoincidentTrianglesRemoved = removed,
                     LocalBounds = skinned ? SkinBounds(inputs, destination, destinationRootBone) : mesh.bounds
                 };
             }
@@ -284,6 +247,42 @@ namespace AvatarAtlas
                 UnityEngine.Object.DestroyImmediate(mesh);
                 throw;
             }
+        }
+
+        private static int RemoveCoincidentTriangles(Vector3[] vertices, List<int> indices)
+        {
+            // Match positions to 10 micrometers in mesh space and preserve opposite-facing triangles.
+            var positions = new Dictionary<Vector3Int, int>();
+            var vertexKeys = new int[vertices.Length];
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                var key = Vector3Int.RoundToInt(vertices[i] * 100000f);
+                if (!positions.TryGetValue(key, out int id))
+                {
+                    id = positions.Count;
+                    positions.Add(key, id);
+                }
+                vertexKeys[i] = id;
+            }
+
+            // Keep the last layer in merge order when faces share a position and winding.
+            var faces = new HashSet<(int, int, int)>();
+            int write = indices.Count;
+            for (int i = indices.Count - 3; i >= 0; i -= 3)
+            {
+                int a = vertexKeys[indices[i]];
+                int b = vertexKeys[indices[i + 1]];
+                int c = vertexKeys[indices[i + 2]];
+                var face = a <= b && a <= c ? (a, b, c) : b <= c ? (b, c, a) : (c, a, b);
+                if (a != b && b != c && a != c && !faces.Add(face))
+                    continue;
+                write -= 3;
+                indices[write] = indices[i];
+                indices[write + 1] = indices[i + 1];
+                indices[write + 2] = indices[i + 2];
+            }
+            indices.RemoveRange(0, write);
+            return write / 3;
         }
 
         private static Source ReadSource(Input input, Transform destination, int firstVertex, List<int>[] outputIndices)
@@ -469,20 +468,6 @@ namespace AvatarAtlas
                         break;
                 }
             }
-        }
-
-        private static void WriteOutfitUvs(Mesh mesh, List<Source> sources, int count, int channel)
-        {
-            var uvs = new Vector2[count];
-            foreach (var source in sources)
-            {
-                var tile = source.Input.OutfitId - 1;
-                // Both native grid implementations ignore coordinates outside 0–3.
-                var center = tile < 0 ? new Vector2(-0.5f, -0.5f) : new Vector2(tile % 4 + 0.5f, tile / 4 + 0.5f);
-                for (var i = 0; i < source.OriginalVertices.Count; i++)
-                    uvs[source.FirstVertex + i] = center;
-            }
-            mesh.SetUVs(channel, uvs);
         }
 
         private static void ReadSkin(Source source, List<Transform> bones, List<Matrix4x4> bindPoses,

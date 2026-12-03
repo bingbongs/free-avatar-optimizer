@@ -1,37 +1,31 @@
 # FREE AVATAR OPTIMIZER
 
-A Unity editor tool for cloning an avatar, combining selected meshes, and packing compatible textures into atlases. When the selected parts support a single slot, the optimizer automatically uses a shader from the source avatar for the combined atlas.
+A Unity editor tool that makes an optimized avatar clone. It combines meshes and packs their textures into an atlas while keeping your source avatar and assets intact.
 
-[Download the Unity package](https://github.com/bingbongs/free-avatar-optimizer/releases/download/v1.0.1/FREE-AVATAR-OPTIMIZER-v1.0.1.unitypackage)
+[Download the Unity package](https://github.com/bingbongs/free-avatar-optimizer/releases/download/v1.1.0/FREE-AVATAR-OPTIMIZER-v1.1.0.unitypackage)
 
 ## Get started
 
-1. Open your Unity project. Double-click the downloaded .unitypackage or import it through **Assets → Import Package → Custom Package**.
-2. Open **Tools → FREE AVATAR OPTIMIZER** and drop the avatar root from the Hierarchy into the window.
-3. Check the meshes you want to optimize. Leave any parts you want to isolate unchecked.
-4. Click **Optimize selected**. Find the prefab and generated assets in **Assets/Free Avatar Optimizer Output**. With **Add clone to scene** checked, a separate clone also appears in the Hierarchy.
+1. Import the `.unitypackage` in Unity through **Assets → Import Package → Custom Package**. For a clean upgrade from v1.0.1, remove the previous `Assets/FreeAvatarOptimizer` tool folder before importing.
+2. Open **Tools → FREE AVATAR OPTIMIZER** and drop the avatar root into the window.
+3. Leave **Require one mesh and one master material** checked to combine all eligible parts. Turn it off to choose individual meshes and optimize compatible groups.
+4. Click **Optimize selected**. Find the prefab and atlases in **Assets/Free Avatar Optimizer Output**. **Add clone to scene** is checked by default. The Scene view can hide the overlapping original without changing GameObject activation.
 
-![The optimizer window showing the mesh selection and Add clone to scene setting](docs/screenshots/optimizer-window.png)
+![The optimizer window with the master atlas and scene clone controls](docs/screenshots/optimizer-window.png)
 
-## What it preserves
+## What the master atlas supports
 
-- Skinned meshes keep their bone weights and blend shapes. Compatible static pieces can join a skinned mesh and still follow their original attachment transforms.
-- Compatible Poiyomi and lilToon avatars can automatically combine into one skinned mesh and one material. The atlas uses an existing source shader, and the merged surfaces share its global lighting and rendering settings.
-- Bones, PhysBones, the avatar descriptor, and build-tool components stay on the clone. Supported outfit visibility uses native UV discard controls in the source shader. Other animated or protected renderers can stay separate.
-- Transparent sorting, cloth, layered materials, and some custom shader effects can limit the merge. Check **Build details** for the reason a part stayed separate.
+- With eligible inputs, the default setting produces one mesh and one material slot. If the input has a compatible skinned renderer, it uses a skinned mesh for the result.
+- Compatible opaque materials use the source shader. Supported mixed or transparent materials can use an unlit atlas, which can change lighting, outlines, and other shader effects. Generated atlas textures are saved as PNGs.
+- Inactive outfit objects, animated visibility, and other protected renderers can block the single-mesh build. Use compatible groups for those parts, or use [v1.0.1](https://github.com/bingbongs/free-avatar-optimizer/releases/tag/v1.0.1) for its native Poiyomi and lilToon outfit support.
+- The master build removes coincident faces based on geometry. Inspect the clone if it uses layered surfaces that share the same positions.
 
-A compatible avatar can use a single renderer and material slot. Different shaders or material settings can still require separate slots. The original avatar and assets stay intact.
+The editor tool works in Unity 2022.3.22f1. VRChat SDK, Modular Avatar, and VRCFury are optional. Their protected renderers can affect whether a one-mesh build is possible.
 
-## Demo
+## Credits and license
 
-The demo robot went from **33 renderers and 33 material slots to one of each**, with the same geometry and Unity Standard shader.
+Rider ([Rider-UwU-Black](https://github.com/Rider-UwU-Black)) built the master atlas version now on `main`, including the mixed-material merge, PNG atlas output, and Scene view isolation. [Rider’s original Unity package release](https://github.com/Rider-UwU-Black/free-er-avatar-optimizer/releases/tag/tah)
 
-![Before-and-after screenshots of the synthetic robot with matching appearance](docs/screenshots/before-after.png)
-
-Tested with Unity 2022.3.22f1. The optimizer is editor-only. VRChat SDK, Modular Avatar, and VRCFury are optional and remain managed by your project.
-
-## Source and license
-
-The editor source is in [Assets/FreeAvatarOptimizer](Assets/FreeAvatarOptimizer). To install from source, copy that folder and its .meta file into your Unity project’s Assets folder.
+The editor source is in [Assets/FreeAvatarOptimizer](Assets/FreeAvatarOptimizer). To install from source, copy that folder and its `.meta` file into your Unity project’s Assets folder.
 
 [MIT license](LICENSE)
