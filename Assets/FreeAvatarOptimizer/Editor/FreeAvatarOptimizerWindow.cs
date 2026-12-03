@@ -40,8 +40,13 @@ namespace AvatarAtlas
 
         private void OnEnable()
         {
-            if (source)
+            if (!source)
+                return;
+            GameObject root = FindAvatarRoot(source);
+            if (root == source)
                 Refresh();
+            else
+                SetSource(root);
         }
 
         private void OnGUI()
@@ -82,7 +87,7 @@ namespace AvatarAtlas
             var title = new GUIStyle(EditorStyles.boldLabel) { fontSize = 20 };
             GUI.Label(new Rect(header.x + 15f, header.y + 8f, header.width - 30f, 28f), AvatarAtlasBuilder.Title, title);
             GUI.Label(new Rect(header.x + 15f, header.y + 38f, header.width - 30f, 18f),
-                "Combine selected meshes and atlas textures with their original shaders.", EditorStyles.miniLabel);
+                "Combine selected meshes and atlas textures with the avatar’s shaders.", EditorStyles.miniLabel);
         }
 
         private void DrawSource()
@@ -182,9 +187,8 @@ namespace AvatarAtlas
                         string count = entry.Materials.Length + (entry.Materials.Length == 1 ? " slot" : " slots");
                         EditorGUILayout.LabelField(count, EditorStyles.miniLabel, GUILayout.Width(58f));
                     }
-                    string reason = entry.AtlasBlocker ?? entry.MergeBlocker;
-                    if (!string.IsNullOrEmpty(reason) && !excluded.Contains(entry.Renderer))
-                        EditorGUILayout.LabelField(reason, EditorStyles.wordWrappedMiniLabel);
+                    if (!string.IsNullOrEmpty(entry.AtlasBlocker) && !excluded.Contains(entry.Renderer))
+                        EditorGUILayout.LabelField(entry.AtlasBlocker, EditorStyles.wordWrappedMiniLabel);
                 }
             }
         }
@@ -196,6 +200,8 @@ namespace AvatarAtlas
                 EditorGUILayout.LabelField("Optimized clone created", EditorStyles.boldLabel);
                 EditorGUILayout.LabelField($"Renderers {result.RenderersBefore} → {result.RenderersAfter}     Materials {result.MaterialsBefore} → {result.MaterialsAfter}");
                 EditorGUILayout.LabelField($"Slots {result.SlotsBefore} → {result.SlotsAfter} · {result.Atlases} atlases · {result.AtlasedSlots} remapped slots", EditorStyles.wordWrappedMiniLabel);
+                if (result.OutfitToggles > 0)
+                    EditorGUILayout.LabelField($"{result.OutfitToggles} outfit controls", EditorStyles.miniLabel);
                 if (result.RenderersBefore == result.RenderersAfter && result.SlotsBefore == result.SlotsAfter && result.Atlases == 0)
                     EditorGUILayout.HelpBox("These meshes had no compatible merges or texture atlas groups.", MessageType.Info);
 
@@ -258,6 +264,8 @@ namespace AvatarAtlas
 
         private void SetSource(GameObject value)
         {
+            if (value)
+                value = FindAvatarRoot(value);
             if (source == value)
                 return;
             source = value;

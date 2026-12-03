@@ -1,8 +1,8 @@
 # FREE AVATAR OPTIMIZER
 
-A Unity editor tool for cloning an avatar, combining selected meshes, and packing compatible textures into atlases. The optimized clone uses the avatar’s original shaders.
+A Unity editor tool for cloning an avatar, combining selected meshes, and packing compatible textures into atlases. When the selected parts support a single slot, the optimizer automatically uses a shader from the source avatar for the combined atlas.
 
-[Download the Unity package](https://github.com/bingbongs/free-avatar-optimizer/releases/download/v1.0.0/FREE-AVATAR-OPTIMIZER-v1.0.0.unitypackage)
+[Download the Unity package](https://github.com/bingbongs/free-avatar-optimizer/releases/download/v1.0.1/FREE-AVATAR-OPTIMIZER-v1.0.1.unitypackage)
 
 ## Get started
 
@@ -16,8 +16,8 @@ A Unity editor tool for cloning an avatar, combining selected meshes, and packin
 ## What it preserves
 
 - Skinned meshes keep their bone weights and blend shapes. Compatible static pieces can join a skinned mesh and still follow their original attachment transforms.
-- Each material keeps its shader and settings. Compatible textures can share an atlas, and equivalent materials can share a slot.
-- Bones, PhysBones, the avatar descriptor, and build-tool components stay on the cloned avatar. Recognized animation bindings and independent outfit toggles can keep parts on separate renderers.
+- Compatible Poiyomi and lilToon avatars can automatically combine into one skinned mesh and one material. The atlas uses an existing source shader, and the merged surfaces share its global lighting and rendering settings.
+- Bones, PhysBones, the avatar descriptor, and build-tool components stay on the clone. Supported outfit visibility uses native UV discard controls in the source shader. Other animated or protected renderers can stay separate.
 - Transparent sorting, cloth, layered materials, and some custom shader effects can limit the merge. Check **Build details** for the reason a part stayed separate.
 
 A compatible avatar can use a single renderer and material slot. Different shaders or material settings can still require separate slots. The original avatar and assets stay intact.

@@ -24,9 +24,12 @@ namespace AvatarAtlas
         private readonly Dictionary<Transform, string> paths = new Dictionary<Transform, string>();
         private readonly Dictionary<AnimationClip, EditorCurveBinding[]> bindings =
             new Dictionary<AnimationClip, EditorCurveBinding[]>();
-        public AvatarAtlasProtection(GameObject avatar)
+        private readonly AvatarAtlasOutfitAnimation.Analysis outfitAnimation;
+
+        public AvatarAtlasProtection(GameObject avatar, bool combineOutfits = false, AvatarAtlasOutfitAnimation.Analysis outfitAnimation = null)
         {
             root = avatar.transform;
+            this.outfitAnimation = outfitAnimation;
             foreach (var renderer in avatar.GetComponentsInChildren<Renderer>(true))
             {
                 var use = new RendererUse
@@ -37,14 +40,17 @@ namespace AvatarAtlas
                 renderers.Add(renderer, use);
                 if (renderer.TryGetComponent<Cloth>(out _))
                     Protect(use, "Unity Cloth uses the original vertex layout", true);
-                if (!renderer.enabled || renderer.forceRenderingOff)
-                    Protect(use, "Renderer starts disabled");
-                for (var node = renderer.transform; node != root; node = node.parent)
+                if (!combineOutfits)
                 {
-                    if (!node.gameObject.activeSelf)
+                    if (!renderer.enabled || renderer.forceRenderingOff)
+                        Protect(use, "Renderer starts disabled");
+                    for (var node = renderer.transform; node != root; node = node.parent)
                     {
-                        Protect(use, "Renderer is in an inactive object branch");
-                        break;
+                        if (!node.gameObject.activeSelf)
+                        {
+                            Protect(use, "Renderer is in an inactive object branch");
+                            break;
+                        }
                     }
                 }
             }
@@ -178,8 +184,20 @@ namespace AvatarAtlas
                     ProtectTarget(filter.transform, componentDependency, atlas: meshEditor);
 
                 // VRCFury's wrappers handle motion root and path rewrite rules separately.
-                if (!fury) TrackMotion(referenceObject, motionRoot);
+                if (!fury)
+                    TrackMotion(referenceObject, motionRoot, allowFxRewrite: name == "VRCAvatarDescriptor" && IsOutfitFx(property));
             }
+        }
+
+        private bool IsOutfitFx(SerializedProperty property)
+        {
+            if (outfitAnimation?.Controller == null || property.objectReferenceValue != outfitAnimation.Controller ||
+                property.name != "animatorController" || !property.propertyPath.StartsWith("baseAnimationLayers.Array.data[", StringComparison.Ordinal))
+                return false;
+
+            SerializedProperty type = ParentOf(property)?.FindPropertyRelative("type");
+            return type != null && type.propertyType == SerializedPropertyType.Enum && type.enumValueIndex >= 0 &&
+                type.enumValueIndex < type.enumNames.Length && type.enumNames[type.enumValueIndex] == "FX";
         }
 
         private Transform ScanModularAvatar(string name, SerializedObject serialized, Transform owner, string reason)
@@ -317,24 +335,24 @@ namespace AvatarAtlas
         }
 
         private void TrackMotion(Object motion, Transform owner, bool fury = false, SerializedProperty pathRemaps = null,
-            bool rootBindingsApplyToAvatar = false)
+            bool rootBindingsApplyToAvatar = false, bool allowFxRewrite = false)
         {
             if (motion is AnimatorOverrideController overrides)
             {
                 var clips = new List<KeyValuePair<AnimationClip, AnimationClip>>();
                 overrides.GetOverrides(clips);
                 foreach (var pair in clips)
-                    TrackMotion(pair.Value ?? pair.Key, owner, fury, pathRemaps, rootBindingsApplyToAvatar);
+                    TrackMotion(pair.Value ?? pair.Key, owner, fury, pathRemaps, rootBindingsApplyToAvatar, allowFxRewrite);
             }
             else if (motion is RuntimeAnimatorController controller)
             {
                 foreach (var clip in controller.animationClips)
-                    TrackMotion(clip, owner, fury, pathRemaps, rootBindingsApplyToAvatar);
+                    TrackMotion(clip, owner, fury, pathRemaps, rootBindingsApplyToAvatar, allowFxRewrite);
             }
             else if (motion is BlendTree blendTree)
             {
                 foreach (var child in blendTree.children)
-                    TrackMotion(child.motion, owner, fury, pathRemaps, rootBindingsApplyToAvatar);
+                    TrackMotion(child.motion, owner, fury, pathRemaps, rootBindingsApplyToAvatar, allowFxRewrite);
             }
             else if (motion is AnimationClip clip)
             {
@@ -350,14 +368,14 @@ namespace AvatarAtlas
                     var path = pathRemaps == null ? binding.path : RewriteFuryPath(binding.path, pathRemaps);
                     if (path == null) continue;
                     if (fury && (path.StartsWith("/", StringComparison.Ordinal) || (path.Length == 0 && rootBindingsApplyToAvatar)))
-                        TrackBinding(binding, path.TrimStart('/'), clip.name);
+                        TrackBinding(binding, path.TrimStart('/'), clip, allowFxRewrite);
                     else
                     {
                         for (var scope = owner; scope != null; scope = scope.parent)
                         {
                             var prefix = GetPath(scope);
                             var absolutePath = JoinPath(prefix, path);
-                            if (absolutePath != null) TrackBinding(binding, absolutePath, clip.name);
+                            if (absolutePath != null) TrackBinding(binding, absolutePath, clip, allowFxRewrite);
                             if (!fury || scope == root) break;
                         }
                     }
@@ -375,7 +393,7 @@ namespace AvatarAtlas
             return path;
         }
 
-        private void TrackBinding(EditorCurveBinding binding, string path, string clipName)
+        private void TrackBinding(EditorCurveBinding binding, string path, AnimationClip clip, bool allowFxRewrite)
         {
             var type = binding.type;
             if (type == null) return;
@@ -383,8 +401,9 @@ namespace AvatarAtlas
             {
                 if (path.Length == 0) return;
                 foreach (var use in renderers.Values)
-                    if (use.Path == path || use.Path.StartsWith(path + "/", StringComparison.Ordinal))
-                        Protect(use, $"Object branch animated in {clipName}");
+                    if ((use.Path == path || use.Path.StartsWith(path + "/", StringComparison.Ordinal)) &&
+                        (!allowFxRewrite || !outfitAnimation.CanRewrite(use.Renderer, clip, binding, path)))
+                        Protect(use, $"Object branch animated in {clip.name}");
             }
             else if (type == typeof(MeshFilter) || typeof(Renderer).IsAssignableFrom(type))
             {
@@ -393,8 +412,9 @@ namespace AvatarAtlas
                     || property.StartsWith("material.", StringComparison.Ordinal)
                     || property.StartsWith("m_Mesh", StringComparison.Ordinal);
                 foreach (var use in renderers.Values)
-                    if (use.Path == path && (type == typeof(MeshFilter) ? use.Renderer is MeshRenderer : type.IsInstanceOfType(use.Renderer)))
-                        Protect(use, useOriginalMesh ? $"Materials or mesh animated in {clipName}" : $"Renderer animated in {clipName}", useOriginalMesh);
+                    if (use.Path == path && (type == typeof(MeshFilter) ? use.Renderer is MeshRenderer : type.IsInstanceOfType(use.Renderer)) &&
+                        (!allowFxRewrite || !outfitAnimation.CanRewrite(use.Renderer, clip, binding, path)))
+                        Protect(use, useOriginalMesh ? $"Materials or mesh animated in {clip.name}" : $"Renderer animated in {clip.name}", useOriginalMesh);
             }
         }
 
